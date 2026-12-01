@@ -198,6 +198,65 @@ def simpan_bukti_ttd_png(service, entry, png_bytes):
         meta = {"name": fname, "parents": [folder_id]}
         service.files().create(body=meta, media_body=media, fields="id").execute()
 
+from PIL import Image as PILImage, ImageDraw, ImageFont
+
+def buat_kartu_terimakasih(e_):
+    W, H = 900, 320
+    im = PILImage.new("RGB", (W, H), "#F4F6F8")
+    dr = ImageDraw.Draw(im)
+    dr.rectangle([0, 0, W, 72], fill="#1A5276")
+    dr.rectangle([0, 72, W, 78], fill="#F39C12")
+    f_hdr = ImageFont.load_default()
+    dr.text((24, 18), "Konfirmasi Penerimaan Servis IT", fill="#FFFFFF", font=f_hdr)
+    dr.text((24, 42), "RSUD Kota Cilegon - IT SIRS", fill="#D6EAF8", font=f_hdr)
+    dr.rounded_rectangle([140, 115, W - 140, 275], radius=14, fill="#E8F6EE", outline="#B7E4C7", width=2)
+    dr.text((W // 2, 155), "Terima kasih.", fill="#1E8449", font=f_hdr, anchor="mm")
+    dr.text((W // 2, 185), "Tanda tangan Anda sudah tersimpan.", fill="#1E8449", font=f_hdr, anchor="mm")
+    dr.text((W // 2, 215), "Halaman ini boleh ditutup.", fill="#1E8449", font=f_hdr, anchor="mm")
+    info = f"{e_.get('Pelapor') or '-'} | {e_.get('Unit') or '-'} | {e_.get('Tanggal') or '-'}"
+    dr.text((W // 2, 248), info, fill="#566573", font=f_hdr, anchor="mm")
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return out.getvalue()
+
+def _waktu_ttd_dt(entry):
+    """TTD_Waktu ('1 Desember 2026 10:47', WIB) -> datetime WIB. None kalau tidak terbaca."""
+    m = re.fullmatch(r"\s*(\d{1,2}) (\S+) (\d{4}) (\d{2}):(\d{2})\s*", str(entry.get("TTD_Waktu") or ""))
+    if not m:
+        return None
+    try:
+        bln = [b.lower() for b in BULAN_ID].index(m.group(2).lower()) + 1
+        return datetime(int(m.group(3)), bln, int(m.group(1)), int(m.group(4)), int(m.group(5)), tzinfo=WIB)
+    except ValueError:
+        return None
+
+def _waktu_ttd_rfc3339(entry):
+    d = _waktu_ttd_dt(entry)
+    return d.isoformat() if d else None
+
+def simpan_bukti_terimakasih_png(service, entry):
+    """Simpan kartu 'Terima Kasih' (Bukti_...png) ke folder bulan di Drive."""
+    bln = bulan_entri(entry)
+    if not bln or bln == "-":
+        bln = "Lainnya"
+    folder_id = get_or_create_folder(service, bln, FOLDER_ID)
+    tgl = re.sub(r"[\\/:*?\"<>|']", "-", str(entry.get("Tanggal") or "tanpa_tgl")).strip()
+    unit = re.sub(r"[\\/:*?\"<>|']", "_", str(entry.get("Unit") or "Unit")).strip()
+    nama = re.sub(r"[\\/:*?\"<>|']", "_", str(entry.get("Pelapor") or "User")).strip()
+    fname = f"Bukti_{tgl}_{unit}_{nama}.png"
+    fid = get_file_id(service, fname, folder_id)
+    media = MediaIoBaseUpload(io.BytesIO(buat_kartu_terimakasih(entry)), mimetype="image/png", resumable=False)
+    waktu = _waktu_ttd_rfc3339(entry)          # waktu user ttd, bukan waktu upload
+    if fid:
+        body = {"modifiedTime": waktu} if waktu else None
+        service.files().update(fileId=fid, body=body, media_body=media).execute()
+    else:
+        body = {"name": fname, "parents": [folder_id]}
+        if waktu:
+            body["createdTime"] = waktu
+            body["modifiedTime"] = waktu
+        service.files().create(body=body, media_body=media, fields="id").execute()
+
 TTD_JSON = "ttd_config.json"
 
 def load_ttd(service):
@@ -1473,7 +1532,7 @@ def proses_ttd_masuk(service):
             data = urutkan(data)
             save_json(service, data, jfid)        # file kotak masuk baru ditandai SETELAH laporan tersimpan
             try:
-                simpan_bukti_ttd_png(service, e, base64.b64decode(e["TTD_User"]))
+                simpan_bukti_terimakasih_png(service, e)
             except Exception as ex_png:
                 galat.append(f"PNG {e.get('Unit', '-')}: {ex_png}")
             tandai_ttd_selesai(service, fid, nama)
@@ -1563,6 +1622,33 @@ def _admin_key():
     except Exception:
         return ""
 
+import time as _time
+
+@st.cache_resource
+def _login_state():
+    """Penghitung percobaan gagal (dipakai bersama semua sesi, supaya refresh tidak mereset)."""
+    return {"gagal": 0, "kunci_sampai": 0.0}
+
+def _admin_user():
+    try:
+        return str(st.secrets["ADMIN_USER"])
+    except Exception:
+        return ""
+
+def _admin_password():
+    for k in ("ADMIN_PASSWORD", "ADMIN_PIN"):          # ADMIN_PIN tetap didukung (versi lama)
+        try:
+            v = str(st.secrets[k])
+            if v:
+                return v
+        except Exception:
+            pass
+    return ""
+
+def _sama(a, b):
+    """Bandingkan dua teks dengan aman (tahan timing attack, aman untuk huruf non-ASCII)."""
+    return hmac.compare_digest(str(a).encode("utf-8"), str(b).encode("utf-8"))
+
 def halaman_ttd(service, token, tw):
     """Halaman publik: user melihat ringkasan servis, menandatangani di layar, ttd tersimpan ke data."""
     st.title("✍️ Konfirmasi Penerimaan Servis IT")
@@ -1636,20 +1722,54 @@ if "ttd" in _qp:                                   # mode publik: HANYA halaman 
     halaman_ttd(get_drive_service(), _qp.get("ttd"), _qp.get("tw"))
     st.stop()
 
-_pin = _admin_pin()                                # gerbang admin (aktif kalau ADMIN_PIN dan/atau ADMIN_KEY diisi di secrets)
+# ── Gerbang login admin (halaman tanda tangan ?ttd=... di atas tetap publik) ──
+IDLE_MENIT = 30                                    # otomatis keluar kalau tidak ada aktivitas
+MAKS_GAGAL, KUNCI_DETIK = 5, 300                   # 5x salah -> terkunci 5 menit
+_pw = _admin_password()
+_usr = _admin_user()
 _kunci = _admin_key()
 _qk = str(_qp.get("k", "") or "")
-if _kunci and _qk and hmac.compare_digest(_qk, _kunci):      # masuk lewat link bookmark ?k=<ADMIN_KEY>
+if _kunci and _qk and _sama(_qk, _kunci):          # masuk lewat link bookmark ?k=<ADMIN_KEY>
     st.session_state["_admin_ok"] = True
-if (_pin or _kunci) and not st.session_state.get("_admin_ok"):
+    st.session_state["_admin_aktif"] = _time.time()
+if st.session_state.get("_admin_ok"):
+    if _time.time() - st.session_state.get("_admin_aktif", 0) > IDLE_MENIT * 60:
+        st.session_state["_admin_ok"] = False
+        st.session_state["_admin_habis"] = True
+    else:
+        st.session_state["_admin_aktif"] = _time.time()
+if not st.session_state.get("_admin_ok"):
     st.title("🔒 Masuk")
-    if _pin:
-        _masuk = st.text_input("PIN admin", type="password")
-        if _masuk and hmac.compare_digest(_masuk, _pin):
-            st.session_state["_admin_ok"] = True
-            st.rerun()
-        elif _masuk:
-            st.error("PIN salah.")
+    if st.session_state.pop("_admin_habis", False):
+        st.info(f"Sesi berakhir karena tidak ada aktivitas {IDLE_MENIT} menit. Silakan masuk lagi.")
+    if not (_pw or _kunci):
+        st.error("Password belum diatur. Isi `ADMIN_PASSWORD` (dan opsional `ADMIN_USER`) di "
+                 "Settings → Secrets aplikasi Streamlit, lalu refresh halaman ini.")
+        st.stop()
+    if _pw:
+        _ls = _login_state()
+        _sisa = _ls["kunci_sampai"] - _time.time()
+        if _sisa > 0:
+            st.error(f"Terlalu banyak percobaan gagal. Coba lagi dalam {int(_sisa // 60) + 1} menit.")
+            st.stop()
+        with st.form("form_masuk"):
+            _u_in = st.text_input("Username") if _usr else ""
+            _p_in = st.text_input("Password", type="password")
+            _kirim = st.form_submit_button("Masuk", type="primary")
+        if _kirim:
+            _ok_u = _sama(_u_in, _usr) if _usr else True
+            _ok_p = _sama(_p_in, _pw)
+            if _ok_u and _ok_p:
+                _ls["gagal"] = 0
+                st.session_state["_admin_ok"] = True
+                st.session_state["_admin_aktif"] = _time.time()
+                st.rerun()
+            else:
+                _ls["gagal"] += 1
+                if _ls["gagal"] >= MAKS_GAGAL:
+                    _ls["gagal"] = 0
+                    _ls["kunci_sampai"] = _time.time() + KUNCI_DETIK
+                st.error("Username atau password salah." if _usr else "Password salah.")
     else:
         st.info("Buka aplikasi lewat link bookmark yang berisi kunci.")
     st.stop()
@@ -1657,6 +1777,16 @@ if (_pin or _kunci) and not st.session_state.get("_admin_ok"):
 st.markdown('<div class="hero"><div class="hero-t">🖥️ Buat push dukung bukti EKIN</div>'
             '<div class="hero-s">Input laporan kendala IT dan simpan otomatis ke Google Drive</div></div>',
             unsafe_allow_html=True)
+
+_kc1, _kc2 = st.columns([5, 1])
+with _kc2:
+    if st.button("🔓 Keluar", key="btn_keluar", use_container_width=True):
+        st.session_state["_admin_ok"] = False
+        try:
+            st.query_params.clear()                  # buang ?k=<kunci> supaya tidak masuk lagi otomatis
+        except Exception:
+            pass
+        st.rerun()
 
 service = get_drive_service()
 
@@ -2002,45 +2132,22 @@ with tab2:
             st.session_state["_inbox_done"] = True
             st.rerun()
 
-        if st.button("🖼️ Siapkan ZIP Bukti Terima Kasih per folder bulan (PNG)"):
-            from PIL import Image as PILImage, ImageDraw, ImageFont
-            def _buat_kartu_terimakasih(e_):
-                W, H = 900, 320
-                im = PILImage.new("RGB", (W, H), "#F4F6F8")
-                dr = ImageDraw.Draw(im)
-                dr.rectangle([0, 0, W, 72], fill="#1A5276")
-                dr.rectangle([0, 72, W, 78], fill="#F39C12")
-                f_hdr = ImageFont.load_default()
-                dr.text((24, 18), "Konfirmasi Penerimaan Servis IT", fill="#FFFFFF", font=f_hdr)
-                dr.text((24, 42), "RSUD Kota Cilegon - IT SIRS", fill="#D6EAF8", font=f_hdr)
-                dr.rounded_rectangle([140, 115, W - 140, 275], radius=14, fill="#E8F6EE", outline="#B7E4C7", width=2)
-                dr.text((W // 2, 155), "Terima kasih.", fill="#1E8449", font=f_hdr, anchor="mm")
-                dr.text((W // 2, 185), "Tanda tangan Anda sudah tersimpan.", fill="#1E8449", font=f_hdr, anchor="mm")
-                dr.text((W // 2, 215), "Halaman ini boleh ditutup.", fill="#1E8449", font=f_hdr, anchor="mm")
-                info = f"{e_.get('Pelapor') or '-'} | {e_.get('Unit') or '-'} | {e_.get('Tanggal') or '-'}"
-                dr.text((W // 2, 248), info, fill="#566573", font=f_hdr, anchor="mm")
-                out = io.BytesIO()
-                im.save(out, "PNG")
-                return out.getvalue()
-
-            zbuf = io.BytesIO()
-            jml = 0
-            with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
-                for e_ in data:
-                    if e_.get("TTD_User"):
-                        bln = bulan_entri(e_)
-                        if not bln or bln == "-":
-                            bln = "Lainnya"
-                        tgl = re.sub(r"[\\/:*?\"<>|']", "-", str(e_.get("Tanggal") or "tanpa_tgl")).strip()
-                        unit = re.sub(r"[\\/:*?\"<>|']", "_", str(e_.get("Unit") or "Unit")).strip()
-                        nama = re.sub(r"[\\/:*?\"<>|']", "_", str(e_.get("Pelapor") or "User")).strip()
-                        zf.writestr(f"{bln}/Bukti_{tgl}_{unit}_{nama}.png", _buat_kartu_terimakasih(e_))
-                        jml += 1
-            st.session_state["_ttd_zip"] = zbuf.getvalue()
-            st.success(f"✅ {jml} gambar bukti Terima Kasih siap didownload (terkelompok per folder bulan).")
-        if st.session_state.get("_ttd_zip"):
-            st.download_button("📥 Download ZIP Bukti Terima Kasih (PNG)", data=st.session_state["_ttd_zip"],
-                               file_name=f"Bukti_TerimaKasih_{PDF_NAME.replace('.pdf', '.zip')}", mime="application/zip")
+        if st.button("🖼️ Sinkron Bukti Terima Kasih ke Drive (per folder bulan)"):
+            _ada = [e_ for e_ in data if e_.get("TTD_User")]
+            ok_b, gagal_b = 0, []
+            _bar = st.progress(0.0, text="Menyinkronkan Bukti ke Drive...")
+            for n_, e_ in enumerate(_ada, 1):
+                try:
+                    simpan_bukti_terimakasih_png(service, e_)
+                    ok_b += 1
+                except Exception as ex_b:
+                    gagal_b.append(f"{e_.get('Unit') or '-'} / {e_.get('Pelapor') or '-'}: {ex_b}")
+                _bar.progress(n_ / max(len(_ada), 1), text=f"Menyinkronkan Bukti ke Drive... {n_}/{len(_ada)}")
+            _bar.empty()
+            if gagal_b:
+                st.warning(f"⚠️ {ok_b} Bukti tersimpan, {len(gagal_b)} gagal:\n\n" + "\n".join(f"- {g}" for g in gagal_b))
+            else:
+                st.success(f"✅ {ok_b} Bukti Terima Kasih tersinkron ke Drive (waktu file = waktu ttd user).")
 
         # ── Download rekap SEMUA FORM (tanpa halaman tabel ringkasan) ──
         _sig_data = hash(json.dumps(data, sort_keys=True, default=str))
