@@ -257,6 +257,34 @@ def simpan_bukti_terimakasih_png(service, entry):
             body["modifiedTime"] = waktu
         service.files().create(body=body, media_body=media, fields="id").execute()
 
+def buat_zip_bukti(data):
+    """ZIP berisi Bukti_*.png per folder bulan (nama folder = bulan entri). Waktu file = waktu ttd user."""
+    import zipfile
+    buf = io.BytesIO()
+    dipakai, n = set(), 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for e_ in data:
+            if not e_.get("TTD_User"):
+                continue
+            bln = bulan_entri(e_)
+            if not bln or bln == "-":
+                bln = "Lainnya"
+            bln = re.sub(r"[\\/:*?\"<>|']", "_", str(bln)).strip()
+            tgl = re.sub(r"[\\/:*?\"<>|']", "-", str(e_.get("Tanggal") or "tanpa_tgl")).strip()
+            unit = re.sub(r"[\\/:*?\"<>|']", "_", str(e_.get("Unit") or "Unit")).strip()
+            nama = re.sub(r"[\\/:*?\"<>|']", "_", str(e_.get("Pelapor") or "User")).strip()
+            path = f"{bln}/Bukti_{tgl}_{unit}_{nama}.png"
+            i = 2
+            while path in dipakai:
+                path = f"{bln}/Bukti_{tgl}_{unit}_{nama}_{i}.png"; i += 1
+            dipakai.add(path)
+            d = _waktu_ttd_dt(e_)
+            zi = zipfile.ZipInfo(path, date_time=(d.year, d.month, d.day, d.hour, d.minute, 0) if d else (2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, buat_kartu_terimakasih(e_))
+            n += 1
+    return buf.getvalue(), n
+
 TTD_JSON = "ttd_config.json"
 
 def load_ttd(service):
@@ -1531,10 +1559,6 @@ def proses_ttd_masuk(service):
             e.pop("TTD_Token_Exp", None)
             data = urutkan(data)
             save_json(service, data, jfid)        # file kotak masuk baru ditandai SETELAH laporan tersimpan
-            try:
-                simpan_bukti_terimakasih_png(service, e)
-            except Exception as ex_png:
-                galat.append(f"PNG {e.get('Unit', '-')}: {ex_png}")
             tandai_ttd_selesai(service, fid, nama)
             ok += 1
             berubah[tw] = data
@@ -2132,22 +2156,21 @@ with tab2:
             st.session_state["_inbox_done"] = True
             st.rerun()
 
-        if st.button("🖼️ Sinkron Bukti Terima Kasih ke Drive (per folder bulan)"):
-            _ada = [e_ for e_ in data if e_.get("TTD_User")]
-            ok_b, gagal_b = 0, []
-            _bar = st.progress(0.0, text="Menyinkronkan Bukti ke Drive...")
-            for n_, e_ in enumerate(_ada, 1):
-                try:
-                    simpan_bukti_terimakasih_png(service, e_)
-                    ok_b += 1
-                except Exception as ex_b:
-                    gagal_b.append(f"{e_.get('Unit') or '-'} / {e_.get('Pelapor') or '-'}: {ex_b}")
-                _bar.progress(n_ / max(len(_ada), 1), text=f"Menyinkronkan Bukti ke Drive... {n_}/{len(_ada)}")
-            _bar.empty()
-            if gagal_b:
-                st.warning(f"⚠️ {ok_b} Bukti tersimpan, {len(gagal_b)} gagal:\n\n" + "\n".join(f"- {g}" for g in gagal_b))
+        _n_ttd = sum(1 for e_ in data if e_.get("TTD_User"))
+        col_zb, col_zd = st.columns(2)
+        with col_zb:
+            if st.button("🖼️ Siapkan ZIP Bukti Terima Kasih"):
+                with st.spinner("Membuat bukti..."):
+                    _zb, _nz = buat_zip_bukti(data)
+                    st.session_state["_zip_bukti"] = _zb
+                    st.session_state["_zip_bukti_n"] = _nz
+        with col_zd:
+            if st.session_state.get("_zip_bukti"):
+                st.download_button(f"📥 Download Bukti ({st.session_state.get('_zip_bukti_n', 0)} file, ZIP per bulan)",
+                                   data=st.session_state["_zip_bukti"],
+                                   file_name="Bukti_Terima_Kasih.zip", mime="application/zip")
             else:
-                st.success(f"✅ {ok_b} Bukti Terima Kasih tersinkron ke Drive (waktu file = waktu ttd user).")
+                st.caption(f"{_n_ttd} entri sudah ber-ttd.")
 
         # ── Download rekap SEMUA FORM (tanpa halaman tabel ringkasan) ──
         _sig_data = hash(json.dumps(data, sort_keys=True, default=str))
