@@ -2553,6 +2553,23 @@ def _dash_rows(raw_json):
         })
     return pd.DataFrame(rows)
 
+def _kartu_html(items):
+    """Kartu ringkasan model grid: 2 kolom di HP, 4 kolom di layar lebar."""
+    css = """<style>
+.kt-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin:.3rem 0 .8rem 0;}
+@media (min-width:700px){.kt-grid{grid-template-columns:repeat(4,minmax(0,1fr));}}
+.kt{border:1px solid rgba(128,128,128,.28);border-left:5px solid var(--c);border-radius:12px;
+    background:rgba(128,128,128,.09);padding:.55rem .7rem;line-height:1.2;}
+.kt-l{font-size:.74rem;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.kt-v{font-size:1.55rem;font-weight:700;margin-top:.15rem;}
+.kt-s{font-size:.72rem;font-weight:600;color:var(--c);margin-left:.35rem;}
+</style>"""
+    html = "".join(
+        f'<div class="kt" style="--c:{c}"><div class="kt-l">{ic} {lb}</div>'
+        f'<div class="kt-v">{v}<span class="kt-s">{sub}</span></div></div>'
+        for ic, lb, v, sub, c in items)
+    return css + f'<div class="kt-grid">{html}</div>'
+
 def _bar_urut(series, horizontal=True, warna="#2E86C1", top=None):
     """Bar chart urut dari terbanyak (altair sudah ikut Streamlit)."""
     import altair as alt
@@ -2632,16 +2649,16 @@ with tab4:
             dur = dff["Durasi"].dropna()
             rata = f"{round(dur.mean())} mnt" if len(dur) else "-"
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("🎫 Total tiket", total)
-            m2.metric("✅ Selesai", selesai, f"{pct}%")
-            m3.metric("⏳ Belum selesai", belum)
-            m4.metric("✍️ Sudah TTD user", ttd)
-            m5, m6, m7, m8 = st.columns(4)
-            m5.metric("🖥️ Jenis perangkat", dff["Perangkat"].nunique())
-            m6.metric("🏥 Unit dilayani", dff["Unit"].nunique())
-            m7.metric("👤 Pelapor", dff["Pelapor"].nunique())
-            m8.metric("⏱️ Rata-rata durasi", rata)
+            st.markdown(_kartu_html([
+                ("🎫", "Total tiket", total, "", "#2E86C1"),
+                ("✅", "Selesai", selesai, f"{pct}%", "#1E8449"),
+                ("⏳", "Belum selesai", belum, "", "#F39C12"),
+                ("✍️", "Sudah TTD user", ttd, "", "#8E44AD"),
+                ("🖥️", "Jenis perangkat", dff["Perangkat"].nunique(), "", "#1A5276"),
+                ("🏥", "Unit dilayani", dff["Unit"].nunique(), "", "#16A085"),
+                ("👤", "Pelapor", dff["Pelapor"].nunique(), "", "#7F8C8D"),
+                ("⏱️", "Rata-rata durasi", rata, "", "#D35400"),
+            ]), unsafe_allow_html=True)
             st.progress(pct / 100, text=f"Penyelesaian tiket: {selesai} dari {total} ({pct}%)")
             st.caption("Tiket dianggap *selesai* kalau jam selesai sudah diisi.")
 
