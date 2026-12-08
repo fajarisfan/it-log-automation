@@ -2590,6 +2590,157 @@ def _bar_urut(series, horizontal=True, warna="#2E86C1", top=None):
         ch = ch.properties(height=260)
     st.altair_chart(ch, use_container_width=True)
 
+import html as _html
+
+NAMA_TEKNISI = "Isfan Fajar Anugrah"      # sama dengan yang tercetak di form PDF
+
+def _esc(t):
+    return _html.escape(str(t or "").strip()).replace("\n", "<br>") or "-"
+
+def _status_tiket(e_):
+    if str(e_.get("Selesai_Jam") or "").strip():
+        return "Selesai"
+    if str(e_.get("Mulai_Jam") or "").strip():
+        return "Proses"
+    return "Open"
+
+_DT_CSS = """<style>
+.dt-hero{background:linear-gradient(135deg,#1B5276,#2E86C1);border-radius:16px;padding:.95rem 1.05rem;color:#fff;}
+.dt-top{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;}
+.dt-pill{display:inline-block;background:rgba(255,255,255,.2);border-radius:20px;padding:.12rem .65rem;font-size:.66rem;font-weight:700;letter-spacing:.05em;}
+.dt-badge{display:inline-block;background:#fff;border-radius:20px;padding:.12rem .7rem;font-size:.72rem;font-weight:700;}
+.dt-title{font-size:1.45rem;font-weight:800;margin:.4rem 0 .1rem 0;line-height:1.15;}
+.dt-sub{font-size:.85rem;opacity:.92;}
+.dt-chips{margin-top:.55rem;display:flex;flex-wrap:wrap;gap:.35rem;}
+.dt-chips span{background:rgba(255,255,255,.18);border-radius:20px;padding:.12rem .65rem;font-size:.72rem;}
+.dt-ok{border:1px solid rgba(30,132,73,.45);background:rgba(30,132,73,.14);border-radius:10px;padding:.5rem .8rem;margin:.65rem 0;font-size:.82rem;}
+.dt-wait{border:1px solid rgba(243,156,18,.5);background:rgba(243,156,18,.13);border-radius:10px;padding:.5rem .8rem;margin:.65rem 0;font-size:.82rem;}
+.dt-steps{display:flex;align-items:flex-start;border:1px solid rgba(128,128,128,.28);background:rgba(128,128,128,.07);border-radius:14px;padding:.9rem .5rem .7rem .5rem;margin:.65rem 0;}
+.dt-s{flex:0 0 auto;width:5.4rem;text-align:center;}
+.dt-c{width:30px;height:30px;border-radius:50%;margin:0 auto;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;background:rgba(128,128,128,.5);}
+.dt-s.done .dt-c{background:#2E86C1;}
+.dt-s.now .dt-c{background:#F39C12;box-shadow:0 0 0 4px rgba(243,156,18,.25);}
+.dt-s.fin .dt-c{background:#1E8449;box-shadow:0 0 0 4px rgba(30,132,73,.25);}
+.dt-ln{flex:1;height:3px;margin-top:14px;background:rgba(128,128,128,.35);border-radius:2px;}
+.dt-ln.on{background:#2E86C1;}
+.dt-t{font-weight:700;font-size:.84rem;margin-top:.3rem;}
+.dt-d{font-size:.66rem;opacity:.65;}
+.dt-grid{display:grid;grid-template-columns:1fr;gap:.7rem;}
+@media (min-width:700px){.dt-grid{grid-template-columns:1fr 1fr;}}
+.dt-card{border:1px solid rgba(128,128,128,.28);background:rgba(128,128,128,.07);border-radius:14px;padding:.8rem .9rem;}
+.dt-ch{display:flex;justify-content:space-between;align-items:center;margin-bottom:.6rem;}
+.dt-ct{font-weight:700;font-size:.92rem;}
+.dt-tag{font-size:.62rem;font-weight:700;letter-spacing:.05em;padding:.1rem .5rem;border-radius:6px;background:rgba(46,134,193,.2);color:#2E86C1;}
+.dt-fg{display:grid;grid-template-columns:1fr 1fr;gap:.55rem .8rem;}
+.dt-fl{font-size:.62rem;opacity:.6;text-transform:uppercase;letter-spacing:.03em;}
+.dt-fv{font-size:.84rem;font-weight:600;word-break:break-word;}
+.dt-box{margin-top:.7rem;border-radius:10px;padding:.55rem .7rem;font-size:.82rem;}
+.dt-box b{display:block;font-size:.62rem;opacity:.7;text-transform:uppercase;margin-bottom:.15rem;}
+.dt-warn{background:rgba(243,156,18,.15);border-left:4px solid #F39C12;}
+.dt-good{background:rgba(30,132,73,.16);border-left:4px solid #1E8449;}
+.dt-sg{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.6rem;}
+.dt-sgb{text-align:center;}
+.dt-sgi{background:#fff;border-radius:10px;height:84px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(128,128,128,.3);}
+.dt-sgi img{max-width:92%;max-height:76px;}
+.dt-sgi i{color:#999;font-size:.72rem;}
+.dt-sgn{font-weight:700;font-size:.8rem;margin-top:.3rem;}
+.dt-sgr{font-size:.64rem;opacity:.65;}
+.dt-jn{display:inline-block;background:rgba(46,134,193,.18);border-radius:20px;padding:.1rem .6rem;font-size:.74rem;margin:.1rem .25rem .1rem 0;}
+</style>"""
+
+def _detail_tiket_html(e_, nomor, it_nama, ttd_cfg=None):
+    st_ = _status_tiket(e_)
+    tgl = e_.get("Tanggal") or "-"
+    mulai = f"{e_.get('Mulai_Tgl') or e_.get('Tanggal') or ''} {e_.get('Mulai_Jam') or ''}".strip() or "-"
+    selesai = f"{e_.get('Selesai_Tgl') or e_.get('Tanggal') or ''} {e_.get('Selesai_Jam') or ''}".strip() \
+        if e_.get("Selesai_Jam") else "-"
+    dur = _durasi_menit(e_)
+    dur_txt = f"{dur} menit" if dur else "-"
+    nama_pelapor = (e_.get("Pelapor") or "").strip() or "-"
+    judul = (e_.get("NoReg") or "").strip() or f"Tiket #{nomor}"
+    alat = (e_.get("Peralatan") or "").strip() or "-"
+    unit = (e_.get("Unit") or "").strip() or "-"
+    jmap = dict(JENIS_PEKERJAAN)
+    jenis = [jmap[k] for k in e_.get("Jenis", []) if k in jmap]
+    if e_.get("Lainnya"):
+        jenis.append(f"Lainnya: {e_['Lainnya']}")
+    suku = [r for r in (e_.get("SukuCadang") or []) if r.get("nama")]
+
+    # status & stepper
+    s1, l1, s2, l2, s3 = {
+        "Open":    ("now",  "",   "",     "",   ""),
+        "Proses":  ("done", "on", "now",  "",   ""),
+        "Selesai": ("done", "on", "done", "on", "fin"),
+    }[st_]
+    def step(cls, n, t, d):
+        return f'<div class="dt-s {cls}"><div class="dt-c">{n}</div><div class="dt-t">{t}</div><div class="dt-d">{d}</div></div>'
+    stepper = ('<div class="dt-steps">' + step(s1, 1, "Open", "Laporan masuk")
+               + f'<div class="dt-ln {l1}"></div>' + step(s2, 2, "Proses", "Ditangani IT")
+               + f'<div class="dt-ln {l2}"></div>' + step(s3, 3, "Selesai", "Issue selesai") + '</div>')
+
+    warna_badge = {"Selesai": "#1E8449", "Proses": "#D68910", "Open": "#C0392B"}[st_]
+    hero = ('<div class="dt-hero"><div class="dt-top"><span class="dt-pill">🛠️ IT REPAIR TICKET</span>'
+            f'<span class="dt-badge" style="color:{warna_badge}">{st_}</span></div>'
+            f'<div class="dt-title">{_esc(judul)}</div><div class="dt-sub">{_esc(alat)} | {_esc(unit)}</div>'
+            f'<div class="dt-chips"><span>📅 {_esc(tgl)}</span><span>👤 {_esc(nama_pelapor)}</span></div></div>')
+
+    if e_.get("TTD_User"):
+        appr_txt = "Sudah ditandatangani"
+        strip = (f'<div class="dt-ok">✅ Disetujui oleh <b>{_esc(nama_pelapor)}</b>'
+                 + (f' pada {_esc(e_.get("TTD_Waktu"))}' if e_.get("TTD_Waktu") else "") + '</div>')
+    else:
+        appr_txt = "Belum ditandatangani"
+        strip = '<div class="dt-wait">⏳ Belum ditandatangani user</div>'
+
+    def f(lbl, val):
+        return f'<div><div class="dt-fl">{lbl}</div><div class="dt-fv">{_esc(val)}</div></div>'
+
+    card_user = ('<div class="dt-card"><div class="dt-ch"><span class="dt-ct">Informasi User / Pelapor</span>'
+                 '<span class="dt-tag">PELAPOR</span></div><div class="dt-fg">'
+                 + f("Tanggal lapor", tgl) + f("Dilaporkan oleh", nama_pelapor)
+                 + f("Bagian / Unit", unit) + f("Peralatan IT", alat) + '</div>'
+                 f'<div class="dt-box dt-warn"><b>Keluhan / Kerusakan</b>{_esc(e_.get("Kendala"))}</div></div>')
+    card_it = ('<div class="dt-card"><div class="dt-ch"><span class="dt-ct">Informasi Perbaikan IT</span>'
+               '<span class="dt-tag">TEKNISI</span></div><div class="dt-fg">'
+               + f("Diperbaiki oleh", it_nama) + f("Status", st_)
+               + f("Mulai perbaikan", mulai) + f("Selesai perbaikan", selesai)
+               + f("Durasi", dur_txt) + f("Approval", appr_txt) + '</div>'
+               f'<div class="dt-box dt-good"><b>Tindakan perbaikan</b>{_esc(e_.get("Solusi"))}</div></div>')
+
+    jn_html = "".join(f'<span class="dt-jn">{_esc(j)}</span>' for j in jenis) or '<span class="dt-fv">-</span>'
+    suku_html = ""
+    if suku:
+        suku_html = ('<div class="dt-fl" style="margin-top:.6rem">Suku cadang dipakai</div>'
+                     + "".join(f'<div class="dt-fv">• {_esc(r.get("nama"))} — {_esc(r.get("volume"))} {_esc(r.get("satuan"))}</div>'
+                               for r in suku))
+    card_klas = ('<div class="dt-card" style="margin-top:.7rem"><div class="dt-ch"><span class="dt-ct">Klasifikasi Pekerjaan</span>'
+                 f'<span class="dt-tag">KATEGORI</span></div>{jn_html}{suku_html}</div>')
+
+    ttd_cfg = ttd_cfg or {}
+    def sg(b64, nama, peran):
+        img = (f'<img src="data:image/png;base64,{b64}">' if b64 else '<i>belum ada ttd</i>')
+        return (f'<div class="dt-sgb"><div class="dt-sgi">{img}</div>'
+                f'<div class="dt-sgn">{_esc(nama)}</div><div class="dt-sgr">{peran}</div></div>')
+    kotak = []
+    if ttd_cfg.get("kanit_img_b64") or ttd_cfg.get("kanit_nama"):
+        kotak.append(sg(ttd_cfg.get("kanit_img_b64"), ttd_cfg.get("kanit_nama") or "-", "Pengawas / Petugas Unit SIMRS"))
+    kotak.append(sg(ttd_cfg.get("it_img_b64"), it_nama, "Teknisi"))
+    kotak.append(sg(e_.get("TTD_User"), nama_pelapor, "User / Penerima"))
+    card_ttd = ('<div class="dt-card" style="margin-top:.7rem"><div class="dt-ch"><span class="dt-ct">Tanda Tangan</span>'
+                '<span class="dt-tag">VERIFIKASI</span></div><div class="dt-sg">' + "".join(kotak) + '</div></div>')
+
+    return _DT_CSS + hero + strip + stepper + '<div class="dt-grid">' + card_user + card_it + '</div>' + card_klas + card_ttd
+
+def _render_detail(dff_, data_list):
+    """Pilih satu tiket dari data yang sudah difilter, tampilkan ringkasan ala web tiket."""
+    ids = dff_.sort_values("Tanggal", ascending=False, na_position="last").index.tolist()
+    def lbl(i):
+        e_ = data_list[i]
+        return f"{i+1}. {e_.get('Tanggal') or 'tanpa tanggal'} | {e_.get('Unit') or '-'} | {e_.get('Peralatan') or '-'}"
+    pilih = st.selectbox("Pilih tiket (ketik untuk mencari)", ids, format_func=lbl, key="dash_pilih_tiket")
+    st.markdown(_detail_tiket_html(data_list[pilih], pilih + 1, NAMA_TEKNISI,
+                                   st.session_state.get("ttd_cfg") or {}), unsafe_allow_html=True)
+
 with tab4:
     import pandas as pd
     import altair as alt
@@ -2641,6 +2792,12 @@ with tab4:
         if dff.empty:
             st.warning("Tidak ada tiket yang cocok dengan filter.")
         else:
+            mode = st.radio("Tampilan", ["📊 Ringkasan", "🎫 Detail tiket"], horizontal=True,
+                            key=f"dash_mode_{_fk}", label_visibility="collapsed")
+            if mode.startswith("🎫"):
+                _render_detail(dff, json.loads(st.session_state[cache_key]))
+                st.stop()      # tab Dashboard adalah blok terakhir di file ini
+
             total = len(dff)
             selesai = int(dff["Selesai"].sum())
             belum = total - selesai
