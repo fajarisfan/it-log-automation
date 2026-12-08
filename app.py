@@ -1925,7 +1925,7 @@ st.divider()
 if "edit_index" not in st.session_state:
     st.session_state.edit_index = None
 
-tab1, tab2, tab3 = st.tabs(["📝 Input", "🗂️ Data", "🖨️ Form Cetak"])
+tab1, tab2, tab3, tab4 = st.tabs(["📝 Input", "🗂️ Data", "🖨️ Form Cetak", "📊 Dashboard"])
 
 # ══════════════════════════════════════════════════════════════
 # TAB 1 — CREATE
@@ -2499,3 +2499,212 @@ with tab3:
                                    file_name="Form_Cetak.pdf", mime="application/pdf", key="cetak_dl")
             elif st.session_state.get("_cetak_pdf"):
                 st.caption("Pilihan berubah — klik **Siapkan** lagi biar file terbaru.")
+
+
+# ══════════════════════════════════════════════════════════════
+# TAB 4 — DASHBOARD (gaya GLPI): ringkasan tiket, perangkat, grafik
+# ══════════════════════════════════════════════════════════════
+def _load_json_aman(service, json_name):
+    """Seperti load_json, tapi kalau file triwulan belum ada -> [] (tidak st.stop)."""
+    try:
+        if not get_file_id(service, json_name):
+            return []
+        d_, _ = load_json(service, json_name)
+        return [e_ for e_ in d_ if isinstance(e_, dict)]
+    except Exception:
+        return []
+
+def _durasi_menit(e_):
+    a, b = _jam_ke_menit(e_.get("Mulai_Jam")), _jam_ke_menit(e_.get("Selesai_Jam"))
+    if a is None or b is None:
+        return None
+    if b < a:                                   # lewat tengah malam
+        b += 24 * 60
+    d_ = b - a
+    return d_ if 0 < d_ <= 24 * 60 else None
+
+def _norm_alat(txt):
+    t = re.sub(r"\s+", " ", str(txt or "")).strip()
+    return t if t else "(tidak diisi)"
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _dash_rows(raw_json):
+    """Data -> DataFrame siap hitung. raw_json = json string supaya bisa di-cache."""
+    import pandas as pd
+    data_ = json.loads(raw_json)
+    jenis_map = dict(JENIS_PEKERJAAN)
+    rows = []
+    for e_ in data_:
+        d_ = parse_tanggal_id(e_.get("Tanggal"))
+        jenis = [jenis_map[k] for k in e_.get("Jenis", []) if k in jenis_map]
+        if e_.get("Lainnya"):
+            jenis.append("Lainnya")
+        rows.append({
+            "Tanggal": pd.Timestamp(d_) if d_ else pd.NaT,
+            "Tahun": str(d_.year) if d_ else "Tanpa tanggal",
+            "Bulan": bulan_entri(e_),
+            "Unit": (e_.get("Unit") or "-").strip() or "-",
+            "Perangkat": _norm_alat(e_.get("Peralatan")),
+            "Pelapor": (e_.get("Pelapor") or "-").strip() or "-",
+            "Selesai": bool(str(e_.get("Selesai_Jam") or "").strip()),
+            "TTD": bool(e_.get("TTD_User")),
+            "Durasi": _durasi_menit(e_),
+            "Jenis": jenis or ["(belum dipilih)"],
+        })
+    return pd.DataFrame(rows)
+
+def _bar_urut(series, horizontal=True, warna="#2E86C1", top=None):
+    """Bar chart urut dari terbanyak (altair sudah ikut Streamlit)."""
+    import altair as alt
+    import pandas as pd
+    s_ = series.sort_values(ascending=False)
+    if top:
+        s_ = s_.head(top)
+    df_ = pd.DataFrame({"Kategori": s_.index.astype(str), "Jumlah": s_.values})
+    if horizontal:
+        ch = alt.Chart(df_).mark_bar(color=warna, cornerRadiusEnd=4).encode(
+            y=alt.Y("Kategori:N", sort="-x", title=None), x=alt.X("Jumlah:Q", title="Jumlah tiket"),
+            tooltip=["Kategori", "Jumlah"])
+        ch = ch.properties(height=max(120, 28 * len(df_)))
+    else:
+        ch = alt.Chart(df_).mark_bar(color=warna, cornerRadiusEnd=4).encode(
+            x=alt.X("Kategori:N", sort="-y", title=None, axis=alt.Axis(labelAngle=-30)),
+            y=alt.Y("Jumlah:Q", title="Jumlah tiket"), tooltip=["Kategori", "Jumlah"])
+        ch = ch.properties(height=260)
+    st.altair_chart(ch, use_container_width=True)
+
+with tab4:
+    import pandas as pd
+    import altair as alt
+    st.markdown("#### 📊 Dashboard Tiket IT")
+    dc1, dc2 = st.columns(2)
+    with dc1:
+        cakupan = st.selectbox("Cakupan data", ["Triwulan yang dipilih", "Semua triwulan (setahun)"], key="dash_cakupan")
+    with dc2:
+        if st.button("🔄 Muat ulang data", key="dash_reload"):
+            _dash_rows.clear()
+            for k_ in [k_ for k_ in st.session_state if str(k_).startswith("_dash_raw_")]:
+                del st.session_state[k_]
+
+    cache_key = f"_dash_raw_{cakupan}_{JSON_NAME}"
+    if cache_key not in st.session_state:
+        with st.spinner("Mengambil data..."):
+            if cakupan.startswith("Semua"):
+                semua = []
+                for c_ in TRIWULAN_CONFIG.values():
+                    semua += _load_json_aman(service, c_["json_name"])
+            else:
+                semua = _load_json_aman(service, JSON_NAME)
+            st.session_state[cache_key] = json.dumps(semua, ensure_ascii=False, default=str)
+    df = _dash_rows(st.session_state[cache_key])
+
+    if df.empty:
+        st.info("Belum ada data tiket untuk dihitung.")
+    else:
+        # ── Filter ──
+        _fk = f"{JSON_NAME}_{cakupan[:5]}"          # key unik per triwulan/cakupan
+        daftar_tahun = sorted(df["Tahun"].unique(), reverse=True)
+        tahun_angka = [t for t in daftar_tahun if t.isdigit()]
+        f0, f1, f2 = st.columns(3)
+        with f0:
+            pil_tahun = st.multiselect("Tahun", daftar_tahun, key=f"dash_tahun_{_fk}",
+                                       default=tahun_angka[:1] or daftar_tahun)
+        df_t = df[df["Tahun"].isin(pil_tahun)] if pil_tahun else df
+        urut_bulan = [b for b in BULAN_ID if b in set(df_t["Bulan"])]
+        with f1:
+            pil_bulan = st.multiselect("Bulan", urut_bulan, default=urut_bulan,
+                                       key=f"dash_bulan_{_fk}_{'-'.join(pil_tahun)}")
+        with f2:
+            pil_unit = st.multiselect("Unit / ruangan", sorted(df_t["Unit"].unique()),
+                                      key=f"dash_unit_{_fk}_{'-'.join(pil_tahun)}", placeholder="Semua unit")
+        dff = df_t[df_t["Bulan"].isin(pil_bulan)]
+        if pil_unit:
+            dff = dff[dff["Unit"].isin(pil_unit)]
+
+        if dff.empty:
+            st.warning("Tidak ada tiket yang cocok dengan filter.")
+        else:
+            total = len(dff)
+            selesai = int(dff["Selesai"].sum())
+            belum = total - selesai
+            pct = round(selesai / total * 100) if total else 0
+            ttd = int(dff["TTD"].sum())
+            dur = dff["Durasi"].dropna()
+            rata = f"{round(dur.mean())} mnt" if len(dur) else "-"
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("🎫 Total tiket", total)
+            m2.metric("✅ Selesai", selesai, f"{pct}%")
+            m3.metric("⏳ Belum selesai", belum)
+            m4.metric("✍️ Sudah TTD user", ttd)
+            m5, m6, m7, m8 = st.columns(4)
+            m5.metric("🖥️ Jenis perangkat", dff["Perangkat"].nunique())
+            m6.metric("🏥 Unit dilayani", dff["Unit"].nunique())
+            m7.metric("👤 Pelapor", dff["Pelapor"].nunique())
+            m8.metric("⏱️ Rata-rata durasi", rata)
+            st.progress(pct / 100, text=f"Penyelesaian tiket: {selesai} dari {total} ({pct}%)")
+            st.caption("Tiket dianggap *selesai* kalau jam selesai sudah diisi.")
+
+            st.divider()
+
+            # ── Tren per bulan + status ──
+            st.markdown("##### 📅 Tiket per bulan")
+            multi_thn = dff["Tahun"].nunique() > 1
+            dff = dff.assign(BulanLbl=(dff["Bulan"].str[:3] + " " + dff["Tahun"]) if multi_thn else dff["Bulan"])
+            urut_lbl = (dff.assign(_t=dff["Tahun"], _b=dff["Bulan"].map(lambda b: BULAN_ID.index(b) if b in BULAN_ID else 99))
+                           .sort_values(["_t", "_b"])["BulanLbl"].drop_duplicates().tolist())
+            per_bln = (dff.assign(Status=dff["Selesai"].map({True: "Selesai", False: "Belum selesai"}))
+                          .groupby(["BulanLbl", "Status"]).size().reset_index(name="Jumlah")
+                          .rename(columns={"BulanLbl": "Bulan"}))
+            ch = alt.Chart(per_bln).mark_bar(cornerRadiusEnd=4).encode(
+                x=alt.X("Bulan:N", sort=urut_lbl, title=None, axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("Jumlah:Q", title="Jumlah tiket"),
+                color=alt.Color("Status:N", scale=alt.Scale(domain=["Selesai", "Belum selesai"],
+                                                            range=["#1E8449", "#F39C12"]),
+                                legend=alt.Legend(orient="bottom", title=None)),
+                tooltip=["Bulan", "Status", "Jumlah"]).properties(height=260)
+            st.altair_chart(ch, use_container_width=True)
+
+            # ── Tren harian ──
+            harian = dff.dropna(subset=["Tanggal"]).groupby("Tanggal").size().reset_index(name="Jumlah")
+            if len(harian) > 1:
+                st.markdown("##### 📈 Tren harian")
+                ch = alt.Chart(harian).mark_area(line={"color": "#1A5276"}, color="#AED6F1", opacity=.7).encode(
+                    x=alt.X("Tanggal:T", title=None), y=alt.Y("Jumlah:Q", title="Tiket"),
+                    tooltip=[alt.Tooltip("Tanggal:T", format="%d %b %Y"), "Jumlah"]).properties(height=200)
+                st.altair_chart(ch, use_container_width=True)
+
+            st.divider()
+
+            # ── Perangkat ──
+            st.markdown("##### 🖥️ Tiket per nama perangkat")
+            per_alat = dff.groupby("Perangkat").agg(Tiket=("Perangkat", "size"),
+                                                    Selesai=("Selesai", "sum")).sort_values("Tiket", ascending=False)
+            _bar_urut(per_alat["Tiket"], top=12, warna="#2E86C1")
+            tampil = per_alat.reset_index()
+            tampil["Selesai"] = tampil["Selesai"].astype(int)
+            tampil["Belum"] = tampil["Tiket"] - tampil["Selesai"]
+            tampil["% Selesai"] = (tampil["Selesai"] / tampil["Tiket"] * 100).round().astype(int)
+            with st.expander(f"📋 Tabel lengkap perangkat ({len(tampil)})"):
+                st.dataframe(tampil, hide_index=True, use_container_width=True,
+                             column_config={"% Selesai": st.column_config.ProgressColumn(
+                                 "% Selesai", min_value=0, max_value=100, format="%d%%")})
+
+            # ── Unit + Jenis pekerjaan ──
+            g1, g2 = st.columns(2)
+            with g1:
+                st.markdown("##### 🏥 Tiket per unit (top 10)")
+                _bar_urut(dff["Unit"].value_counts(), top=10, warna="#1A5276")
+            with g2:
+                st.markdown("##### 🛠️ Jenis pekerjaan")
+                _bar_urut(dff.explode("Jenis")["Jenis"].value_counts(), warna="#F39C12")
+
+            # ── Pelapor ──
+            st.markdown("##### 👤 Pelapor terbanyak (top 10)")
+            _bar_urut(dff["Pelapor"].value_counts(), top=10, warna="#1E8449")
+
+            # ── Download rekap ──
+            st.divider()
+            rekap = tampil.to_csv(index=False).encode("utf-8-sig")
+            st.download_button("📥 Download rekap perangkat (CSV)", data=rekap,
+                               file_name="Rekap_Perangkat.csv", mime="text/csv", key="dash_csv")
